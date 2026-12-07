@@ -72,7 +72,7 @@ def main() -> int:
 
     leads = list(cfg.get("leads.independent"))
     ctx = RunContext.start(ROOT / "results" / "morphology_validation", "real_fold8", cfg=cfg,
-                           require_clean_git=False)
+                           require_clean_git=True)
 
     rows = []
     results = []

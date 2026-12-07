@@ -33,7 +33,7 @@ def measure(x, cfg, fs=100.0):
 def main() -> int:
     cfg = Config.load(ROOT / "configs" / "base.yaml")
     ctx = RunContext.start(ROOT / "results" / "morphology_validation", "synthetic", cfg=cfg,
-                           require_clean_git=False)
+                           require_clean_git=True)
     rows = []
 
     for st in [-0.20, -0.10, -0.05, 0.0, 0.05, 0.10, 0.20]:
