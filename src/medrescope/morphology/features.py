@@ -561,7 +561,7 @@ def measure_morphology(
         out["n_beats"][k] = int(used.size)
         out["beat_valid"][k] = True
         med_beats[k] = med
-        _fill_beat(out, k, med, med_ref, r_pos, fs, cfg, p)
+        _fill_beat(out, k, med, med_ref, r_pos, fs, cfg, p, fallback_lead=i_idx)
 
     return MorphologyResult(
         lead_names=lead_names,
