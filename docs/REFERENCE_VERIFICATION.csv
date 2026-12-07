@@ -1,0 +1,11 @@
+citation_key,doi,resolver,resolved_title,claim_supported,date
+wagner2020ptbxl,10.1038/s41597-020-0495-6,crossref,"PTB-XL, a large publicly available electrocardiography dataset",yes,2026-12-07
+zheng2020sci_data,10.1038/s41597-020-0386-x,crossref,"A 12-lead electrocardiogram database for arrhythmia research covering more than 10,000 patients",yes,2026-12-07
+zheng2022physionet,10.13026/wgex-er52,datacite,"A large scale 12-lead electrocardiogram database for arrhythmia study",yes,2026-12-07
+goldberger2000physionet,10.1161/01.CIR.101.23.e215,crossref,"PhysioBank, PhysioToolkit, and PhysioNet",yes,2026-12-07
+collins2024tripod,10.1136/bmj-2023-078378,crossref,"TRIPOD+AI statement",yes,2026-12-07
+mason2024npjdm,10.1038/s41746-024-01193-7,crossref,unrecorded,partial,2026-12-07
+presacan2025,,unresolved,unresolved,pending,2026-12-07
+zhang2026fcm,,unresolved,unresolved,pending,2026-12-07
+thygesen2018fourth,,unresolved,unresolved,pending,2026-12-07
+mcma2024,,unresolved,unresolved,pending,2026-12-07

@@ -1,0 +1,21 @@
+# Raw data, caches and generated artefacts are never committed.
+data/
+results/*/
+!results/.gitkeep
+*.dat
+*.npz
+*.npy
+*.parquet
+*.pt
+*.pth
+*.ckpt
+*.h5
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+env/
+*.log
+.DS_Store
+Thumbs.db

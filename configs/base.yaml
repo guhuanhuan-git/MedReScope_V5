@@ -1,0 +1,160 @@
+# MedReScope V5 — single source of truth for paths, units, definitions and thresholds.
+# Nothing in src/ may hardcode a path, a tolerance, a sampling rate or a seed.
+# Every value here is referenced by name; see docs/DEFINITIONS.md for the rationale.
+
+project:
+  name: MedReScope
+  version: v5
+
+paths:
+  # Only place a location may be named. Overridable with MEDRESCOPE_DATA_ROOT.
+  data_root: ${MEDRESCOPE_DATA_ROOT:data}
+  raw: ${paths.data_root}/raw
+  ptbxl: ${paths.data_root}/raw/ptbxl
+  china: ${paths.data_root}/raw/china
+  ptbxl_plus: ${paths.data_root}/raw/ptbxl_plus
+  interim: ${paths.data_root}/interim
+  results: results
+  analysis_plan: analysis_plan
+
+sampling:
+  native_hz: 500
+  analysis_hz: 100
+  duration_s: 10
+  # 500 Hz is retained for the pre-registered sensitivity analysis (analysis_plan §7).
+
+leads:
+  # The 8 algebraically independent leads that are actually modelled.
+  independent: [I, II, V1, V2, V3, V4, V5, V6]
+  # Leads recovered by Einthoven/Goldberger from I and II (never measured independently).
+  derived:
+    III: "II - I"
+    aVF: "II - 0.5*I"
+  # Lead used only as the model input.
+  input: I
+  precordial: [V1, V2, V3, V4, V5, V6]
+  inferior: [II, III, aVF]
+  anterior: [V1, V2, V3, V4]
+
+preprocess:
+  highpass:
+    type: butterworth
+    order: 2
+    cutoff_hz: 0.5
+    zero_phase: true
+  notch:
+    enable: true
+    freq_hz: 50
+    q: 30
+  # Single anti-aliased decimation path for BOTH cohorts (fixes M3).
+  resample: resample_poly
+  resample_design: kaiser
+
+qc:
+  reject_nan: true            # NaN is never imputed with 0 (fixes M2)
+  flat_std_mv: 0.01
+  flat_ptp_mv: 0.05
+  clip_min_run: 20
+  max_abs_mv: 10.0
+  min_valid_beats: 3
+  # Half-split MDD needs at least this many beats in each half (analysis_plan §6.4.3).
+  min_beats_for_half_split: 3
+  rr_outlier_fraction: 0.20
+  exclude_pacemaker: true
+
+metrics:
+  # Real QRS peak-to-peak below this is not used as an amplitude denominator
+  # (fixes the near-zero-denominator blow-up, M2).
+  qrs_min_amp_mv: 0.05
+
+morphology:
+  # Fiducials are always measured on the REAL median beat and shared with the
+  # generated waveform (same beat markers), so ST/T/QRS are compared at the
+  # same instant. Amplitudes are measured on each signal after its own baseline.
+  baseline_method: pq_junction   # pq_junction | pr_segment
+  pq_junction_ms: [40, 10]       # window [QRS_onset-40ms, QRS_onset-10ms]
+  pr_segment_pad_ms: 8
+  rpeak:
+    method: neurokit2            # neurokit2 | analytic
+    polarities: [auto]
+    refine_ms: 40
+  delineate:
+    method: derivative_threshold # derivative_threshold | neurokit2
+    qrs_onset_deriv_frac: 0.15
+    qrs_offset_deriv_frac: 0.20
+    sustain_ms: 12
+    max_qrs_ms: 200
+  median_beat_ms: [-300, 500]
+  st:
+    j_offset_ms: 0
+    primary_offset_ms: 60
+    secondary_offset_ms: 40
+    window_ms: 20                # averaging window centred on the offset
+  t_wave:
+    start_after_j_ms: 80
+    max_end_after_j_ms: 400
+    flat_deadband_mv: 0.05
+  qrs:
+    r_progression_leads: [V1, V2, V3, V4, V5, V6]
+
+physok:
+  # Filled from the measurement-detection-difference (MDD) analysis before the
+  # analysis plan is frozen. Placeholder is marked and must not be used in a run.
+  st_tolerance_mv: null
+  # Lower bound used when deriving st_tolerance_mv = max(MDD_p95, floor).
+  st_tolerance_floor_mv: 0.05
+  t_concordance_min: null
+  qrs_ratio_min: null
+  qrs_ratio_max: null
+  sensitivity_bands:
+    strict: {st_tolerance_mv: null, t_concordance_min: null, qrs_ratio_min: null, qrs_ratio_max: null}
+    lenient: {st_tolerance_mv: null, t_concordance_min: null, qrs_ratio_min: null, qrs_ratio_max: null}
+  continuous_st_thresholds_mv: [0.025, 0.035, 0.050, 0.065, 0.075, 0.100]
+
+thresholds:
+  target_specificity: 0.90
+  mode: quantile_negative
+  # Non-DA detectors: frozen on the full Fold 8. DA detectors: frozen on Fold 8b only.
+  frozen_on: {default: fold8, domain_adapted: fold8b}
+  report_actual_specificity: true   # never print a nominal 0.9000
+
+training:
+  seeds: [11, 22, 33, 44, 55]
+  generator_seed_pairs_det: true
+  optimizer: AdamW
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  batch_size: 128
+  max_epochs: 60
+  early_stopping:
+    monitor: fold8_total_loss
+    patience: 8
+    min_delta: 1.0e-5
+  lambda_grid: [0.0, 0.01, 0.03, 0.05, 0.12, 0.25, 0.5]
+  determinism:
+    torch_deterministic: true
+    dataloader_workers: 0
+
+stats:
+  n_bootstrap: 2000
+  n_bootstrap_ci: [2.5, 97.5]
+  n_permutations: 1000
+  alpha: 0.05
+  multiseed: hierarchical_bootstrap
+  min_reportable_p: 1.0e-16
+  wilcoxon_zero_method: wilcox
+
+splits:
+  ptbxl:
+    train_folds: [1, 2, 3, 4, 5, 6, 7]
+    val_fold: 8
+    dev_fold: 9
+    test_fold: 10
+    val_sub_split_seed: 20261207
+    val_sub_split_fraction: 0.5   # Fold 8a / 8b, patient-stratified
+  china:
+    lock_registry: REPRODUCIBILITY_PACKAGE/data_processed_and_results/10A_AUDIT/v4_unseen_30152_registry.parquet
+    unit: patient  # one record per patient per PhysioNet documentation (see DATA_PROVENANCE.md)
+
+labels:
+  superclasses: [NORM, MI, STTC, CD, HYP]

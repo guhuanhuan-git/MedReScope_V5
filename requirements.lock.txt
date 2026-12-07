@@ -1,0 +1,15 @@
+# Exact versions used to produce the committed results (Windows, CUDA build).
+# Regenerate with: python -m pip freeze > requirements.lock.txt
+numpy==1.26.4
+scipy==1.15.3
+pandas==2.3.3
+pyarrow==22.0.0
+scikit-learn==1.6.1
+statsmodels==0.14.5
+matplotlib==3.9.1
+openpyxl==3.1.5
+pyyaml==6.0.2
+wfdb==4.3.1
+neurokit2==0.3.0
+torch==2.8.0
+pytest==8.4.1
