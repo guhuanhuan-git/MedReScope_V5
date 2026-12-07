@@ -123,14 +123,29 @@ Fixed before analysis; implemented in `src/medrescope/stats/`.
 
 ## 6. Primary λ
 
-**OPEN.** Selected from Fold 8/9 only, before any Fold 10 label is read, from the
-λ grid `[0, 0.01, 0.03, 0.05, 0.12, 0.25, 0.5]`. Selection rule, to be applied
-mechanically: choose the smallest λ whose MI-sensitivity gain over λ=0 exceeds the
-Fold 8/9 seed SD **and** whose PhysOK loss is smallest among those candidates; if no
-λ satisfies the first condition, the primary comparison becomes λ = 0.12 (the value
-V4 claimed) and the paper reports that the pre-registered λ grid produced no
-qualifying dose. The chosen λ, the fold-8/9 evidence and the rule application are
-recorded in `results/lambda_selection/` and reported at checkpoint 4.
+**Rule approved 2026-12-07; value still OPEN.**
+
+Selected from Fold 8/9 only, before any Fold 10 label is read, from the λ grid
+`[0, 0.01, 0.03, 0.05, 0.12, 0.25, 0.5]`. Selection rule, applied mechanically:
+choose the smallest λ whose MI-sensitivity gain over λ=0 exceeds the Fold 8/9 seed
+SD **and** whose PhysOK loss is smallest among those candidates; if no λ satisfies
+the first condition, the primary comparison becomes λ = 0.12 (the value V4 claimed)
+and the paper reports that the pre-registered grid produced no qualifying dose.
+The chosen λ, the fold-8/9 evidence and the rule application are recorded in
+`results/lambda_selection/` and reported at checkpoint 4.
+
+Two consequences of that fallback, fixed now so they cannot be decided later: the
+abstract will not present λ = 0.12 as an optimised value, and the dose–response
+figure is reported in full whether or not a dose qualifies.
+
+## 6a. Model selection criterion
+
+Every unit — regardless of objective or λ — selects its epoch by **Fold 8
+validation reconstruction loss**, never by the total loss and never by a diagnostic
+metric. Stopping on the total loss would let large-λ units be chosen for diagnostic
+fit, so the λ comparison would confound "the loss changed the model" with "the
+loss changed which epoch was kept". Sensitivity analysis: re-select epochs by total
+loss for the primary λ and report whether the conclusion moves.
 
 ## 7. Pre-specified sensitivity analyses
 
@@ -175,3 +190,13 @@ is listed with the reason and the before/after results.
 3. λ* selected per §6.
 4. Confirmatory endpoint wording reviewed by a statistician.
 5. Author/affiliation/ethics block for the manuscript (human input).
+
+## 10. Decision log
+
+| date | decision | decided by | consequence |
+|---|---|---|---|
+| 2026-12-07 | Primary unit is patient-level PTB-XL Fold 10; Fold 9 is development only | study lead | main claims move off Fold 9 (W17) |
+| 2026-12-07 | λ fallback rule in §6 accepted as written | study lead | a null dose–response is reported, not hidden |
+| 2026-12-07 | Epoch selection by validation reconstruction loss for all units (§6a) | implemented, needs statistician sign-off | preserves comparability across λ |
+| 2026-12-07 | No data acquisition performed in the build environment; Stage A deferred | study lead | MDD and PhysOK bounds remain unset, so no evaluation may run |
+| 2026-12-07 | Development on Windows/CUDA; reproducibility check must also pass on the M5 target | study lead | manifests record the device; a CPU/MPS delta is reported |

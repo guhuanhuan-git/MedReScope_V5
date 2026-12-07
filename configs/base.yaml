@@ -126,8 +126,12 @@ training:
   weight_decay: 1.0e-4
   batch_size: 128
   max_epochs: 60
+  device: auto              # auto | cpu | cuda | mps -- recorded in every manifest
   early_stopping:
-    monitor: fold8_total_loss
+    # Model selection for EVERY unit uses the same quantity: validation
+    # reconstruction loss. Selecting on the total loss would let large-lambda runs
+    # be chosen for diagnostic fit, confounding the lambda comparison.
+    monitor: fold8_recon_loss
     patience: 8
     min_delta: 1.0e-5
   lambda_grid: [0.0, 0.01, 0.03, 0.05, 0.12, 0.25, 0.5]
@@ -158,3 +162,33 @@ splits:
 
 labels:
   superclasses: [NORM, MI, STTC, CD, HYP]
+
+models:
+  generator:
+    ridge: {alpha: 10.0, radius: 5}
+    template: {align: beat}
+    unet: {width: 32, depth: 3}
+    resnet: {width: 64, blocks: 6}
+  # D_aux inside the auxiliary loss: frozen while the generator trains, never
+  # selected on an evaluation fold. One detector per generator seed (paired).
+  detector:
+    family: resnet1d
+    width: 48
+    blocks: 6
+  evaluator:
+    # same architecture family as D_aux -> "architecture-aligned", never "independent"
+    aligned: {width: 32, blocks: 6}
+    # different inductive bias -> genuinely independent
+    transformer: {dim: 64, patch: 25, depth: 3, heads: 4}
+    morph_hgb: {max_iter: 200, learning_rate: 0.06}
+  measured_leads:
+    single: [I]
+    pairs: [[I, II], [I, V2]]
+    reference: [I, II, V1, V2, V3, V4, V5, V6]
+
+objectives:
+  huber_delta: 0.10
+  morph_weighted:
+    base: 1.0
+    qrs_st: 4.0
+    t_wave: 2.0

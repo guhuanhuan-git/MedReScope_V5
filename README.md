@@ -13,19 +13,40 @@ the abstract).
 
 | Stage | Content | State |
 |---|---|---|
-| A | data acquisition, checksums, provenance | **blocked** — needs the 500 Hz archives (see below) |
+| A | data acquisition, checksums, provenance | **blocked** — needs the 500 Hz archives (see below); provenance and citation checks done |
 | B | unified preprocessing + QC | implemented (`preprocess/signal.py`), tested |
-| C | morphology ruler + validation | implemented (`morphology/features.py`); synthetic validation done; real-signal MDD pending data |
-| D | splits + frozen analysis plan | splits implemented; `analysis_plan/ANALYSIS_PLAN_V5.md` is a **DRAFT awaiting human approval** |
-| E | generators + objectives + λ grid | not started (needs data) |
-| F | evaluators (aligned vs independent) | not started |
-| G–I | thresholds, metrics, statistics | implemented (`thresholds/`, `metrics/`, `stats/`), tested |
-| J | mechanism analysis with positive control | not started |
+| C | morphology ruler + validation | implemented; synthetic validation done; real-signal MDD ready to run (`scripts/03_validate_real.py`) |
+| D | splits + frozen analysis plan | splits implemented and the unlock guard is enforced in code; `analysis_plan/ANALYSIS_PLAN_V5.md` is a **DRAFT awaiting approval** |
+| E | generators + objectives + λ grid | implemented for `ridge`, `template`, `unet`, `resnet`; four reconstruction objectives; λ grid; unit resume |
+| F | evaluators (aligned vs independent) | aligned ResNet, patch Transformer and morphology-tree evaluators implemented; measured-lead comparison via `MeasuredLeadClassifier` |
+| G–I | thresholds, metrics, statistics | implemented and tested |
+| J | mechanism analysis with positive control | implemented (`mechanism/template.py`), with specificity and power tests |
 | K | one-shot unlock of Fold 10 + external | **blocked by design** on the frozen plan |
 | L | sensitivity analyses | not started |
 | M–P | figures, number registry, manuscript, package | registry implemented; the rest not started |
 
-Tests: `python -m pytest tests -q` → 53 passing.
+Tests: `python -m pytest tests -q` → 94 passing.
+
+## Verify the training wiring without any data
+
+```bash
+python scripts/04_train_units.py --smoke
+```
+
+This trains a detector, an `L1` generator, an `L1 + λ·BCE` generator that consumes
+the frozen detector, and a patch-Transformer evaluator on synthetic waveforms, and
+writes `results/smoke_synthetic/` with checkpoints, histories, float16 predictions
+and `DONE.json` markers. **It is a plumbing check, not a result** — the directory
+says so in `SMOKE_README.md`, and no number from it may be quoted.
+
+With real data, the same script enumerates the full grid (architectures ×
+objectives × λ × seeds), skips completed units, and requires the interim cache:
+
+```
+interim/arrays_ptbxl_fold1_7.npz, arrays_ptbxl_fold8.npz
+  x (n, 8, 1000) float32 mV | y (n, 5) int8 | record_ids | patient_ids
+  channel_names (json) | morph_weights (n, T) optional, for morph_weighted
+```
 
 ## Install
 
@@ -70,19 +91,27 @@ and only through `MEDRESCOPE_DATA_ROOT`.
 ```
 configs/base.yaml          every path, seed, tolerance and definition
 src/medrescope/
-  config.py                typed access; paths resolved against the repo root
+  config.py                typed access; ${paths.x} references resolved recursively
   run.py                   manifest writer (git sha, config hash, versions, outputs)
   preprocess/signal.py     one filter chain for both cohorts; QC flags
   morphology/features.py   THE morphology implementation (R peaks, J point, ST/T/QRS)
+  morphology/mdd.py        half-split measurement noise floor
   metrics/physiology.py    ST/T/QRS error, PhysOK, four-state with denominators
   metrics/agreement.py     Bland-Altman and error-on-truth regression
   stats/paired.py          cluster/hierarchical bootstrap, Wilcoxon, Holm, Wilson, McNemar, JT
   stats/auc.py             DeLong, cluster bootstrap of AUC differences
   thresholds/operating.py  quantile rule; achieved specificity is always measured
+  splits/ptbxl.py          patient-level folds, 8a/8b, and the Fold-10 unlock guard
+  models/generators.py     ridge, class-template, UNet1D, ResNet1D
+  models/detectors.py      D_aux / aligned evaluator, patch Transformer, morphology tree
+  objectives/losses.py     L1, L2, Huber, morphology-weighted, auxiliary BCE term
+  train/engine.py          determinism, early stopping, resume markers, prediction dumps
+  mechanism/template.py    beat-aligned imprinting test with null and positive control
   registry.py              manuscript number provenance
-tests/                     53 tests, including synthetic ECGs with known truth
+tests/                     94 tests, including synthetic ECGs with known truth
 docs/                      audit, data provenance, definitions
 analysis_plan/             frozen plan (draft until approved)
+scripts/                   02 morphology validation, 03 MDD, 04 training units
 results/                   per-run outputs, each with a manifest
 ```
 
