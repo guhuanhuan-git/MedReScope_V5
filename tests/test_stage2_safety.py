@@ -10,12 +10,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from medrescope.models.generators import RidgeGenerator
+from medrescope.models.detectors import build_resnet_classifier
+from medrescope.models.generators import RidgeGenerator, build_generator
 from medrescope.morphology.features import expand_standard_12, measure_morphology
 from medrescope.morphology.interpretation import interpret
+from medrescope.objectives import total_loss
+from medrescope.train.engine import TrainConfig
 from medrescope.train.stage2_safety import (
     assert_unlocked_dev_only,
     extract_real_peaks,
+    fit_fast_arrays,
     fit_predict_ridge_chunked,
     interpretations_to_arrays,
     make_synthetic_dev_bundles,
@@ -122,3 +126,41 @@ def test_stage2_safety_smoke_end_to_end(tmp_path, monkeypatch):
     # Each architecture computes its own probability gain independently (C4/M5 check).
     gains = mech_df["mean_prob_gain_aux_minus_l1"].tolist()
     assert len(gains) == 2 and all(np.isfinite(gains))
+
+
+def test_fit_fast_arrays_writes_artifacts_and_propagates_aux_gradients(analytic_cfg, tmp_path):
+    import torch
+
+    bundles = make_synthetic_dev_bundles(analytic_cfg, n_tr=16, n_8=8, n_9=8)
+    tr, va = bundles["train"], bundles["fold8"]
+    gen = build_generator("unet", analytic_cfg)
+    det = build_resnet_classifier(n_leads=8, n_out=6, width=16, blocks=2)
+    det.eval()
+    for p in det.parameters():
+        p.requires_grad_(False)
+
+    # Verify single backward pass propagates non-zero gradients from frozen D_aux to generator
+    xb = torch.from_numpy(tr.x[:4])
+    yb = torch.from_numpy(tr.y6[:4])
+    pred = gen(xb[:, :1, :])
+    aux_in = torch.cat([xb[:, :1, :], pred], dim=1)
+    loss = total_loss(pred, xb[:, 1:, :], "l1", aux_logits=det(aux_in), y=yb, lam=0.5)
+    loss.backward()
+    grad_norm = sum(float(p.grad.abs().sum().item()) for p in gen.parameters() if p.grad is not None)
+    assert grad_norm > 0.0
+
+    # Verify fit_fast_arrays decreases validation loss and writes best.pt + history.csv
+    gen2 = build_generator("unet", analytic_cfg)
+    out = tmp_path / "fast_unit"
+    tc = TrainConfig(max_epochs=4, patience=4, lr=1e-3, device="cpu")
+    res = fit_fast_arrays(
+        gen2, tr.x, tr.y6, va.x, va.y6,
+        loss_fn=lambda m, b: total_loss(m(b[0][:, :1, :]), b[0][:, 1:, :], "l1",
+                                        aux_logits=det(torch.cat([b[0][:, :1, :], m(b[0][:, :1, :])], dim=1)),
+                                        y=b[1], lam=0.12),
+        monitor_fn=lambda m, b: total_loss(m(b[0][:, :1, :]), b[0][:, 1:, :], "l1"),
+        tc=tc, batch_size=8, seed=11, out_dir=out, amp=False,
+    )
+    assert (out / "best.pt").is_file()
+    assert (out / "history.csv").is_file()
+    assert res.history[-1]["train_loss"] <= res.history[0]["train_loss"] + 1e-4

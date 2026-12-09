@@ -12,10 +12,11 @@ Lock guard: refuses Fold 10 or any path containing ``locked``.
 
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -70,7 +71,9 @@ from .c1 import (
 )
 from .engine import (
     TrainConfig,
+    TrainResult,
     UnitSpec,
+    _write_history,
     fit,
     is_done,
     mark_done,
@@ -362,18 +365,120 @@ def fit_predict_ridge_chunked(
 # --------------------------------------------------------------------------
 # Torch training helpers (D_aux, Generators, Waveform Evaluators, DA)
 # --------------------------------------------------------------------------
-def _torch_arrays_loader(x: np.ndarray, y: np.ndarray, batch_size: int, shuffle: bool, seed: int):
-    import torch
-    from torch.utils.data import DataLoader, TensorDataset
+def fit_fast_arrays(
+    model,
+    x_tr: np.ndarray,
+    y_tr: np.ndarray,
+    x_va: np.ndarray,
+    y_va: np.ndarray,
+    loss_fn: Callable,
+    monitor_fn: Callable | None,
+    tc: TrainConfig,
+    batch_size: int,
+    seed: int,
+    out_dir: str | Path,
+    amp: bool = True,
+) -> TrainResult:
+    """GPU-resident AMP training loop matching ``fit()`` early-stopping semantics.
 
-    ds = TensorDataset(
-        torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32)),
-        torch.from_numpy(np.ascontiguousarray(y, dtype=np.float32)),
-        torch.arange(len(x), dtype=torch.long),
-    )
-    g = torch.Generator()
-    g.manual_seed(seed)
-    return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, generator=g if shuffle else None, drop_last=False)
+    Moves ``x_tr``, ``y_tr``, ``x_va``, ``y_va`` to ``tc.device`` once before the
+    epoch loop and shuffles with ``torch.randperm`` in device memory, eliminating
+    Python DataLoader overhead.
+    """
+    import torch
+
+    monitor_fn = monitor_fn or loss_fn
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = tc.device
+    model.to(device)
+
+    xt = torch.from_numpy(np.ascontiguousarray(x_tr, dtype=np.float32)).to(device)
+    yt = torch.from_numpy(np.ascontiguousarray(y_tr, dtype=np.float32)).to(device)
+    xv = torch.from_numpy(np.ascontiguousarray(x_va, dtype=np.float32)).to(device)
+    yv = torch.from_numpy(np.ascontiguousarray(y_va, dtype=np.float32)).to(device)
+    n_tr, n_va = int(xt.shape[0]), int(xv.shape[0])
+
+    use_amp = bool(amp and str(device).startswith("cuda"))
+    opt = torch.optim.AdamW(model.parameters(), lr=tc.lr, weight_decay=tc.weight_decay)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    g = torch.Generator(device=device)
+    g.manual_seed(int(seed))
+
+    best = float("inf")
+    best_epoch = -1
+    bad = 0
+    history: List[Dict[str, float]] = []
+    stopped = False
+
+    for epoch in range(tc.max_epochs):
+        model.train()
+        perm = torch.randperm(n_tr, generator=g, device=device)
+        tr_sum = 0.0
+        for start in range(0, n_tr, batch_size):
+            idx = perm[start : start + batch_size]
+            xb, yb = xt[idx], yt[idx]
+            opt.zero_grad(set_to_none=True)
+            with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                loss = loss_fn(model, (xb, yb, idx))
+            scaler.scale(loss).backward()
+            if tc.grad_clip:
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), tc.grad_clip)
+            scaler.step(opt)
+            scaler.update()
+            tr_sum += float(loss.detach().item()) * int(xb.shape[0])
+
+        model.eval()
+        va_sum = 0.0
+        with torch.no_grad():
+            for start in range(0, n_va, batch_size):
+                idx_v = torch.arange(start, min(n_va, start + batch_size), device=device, dtype=torch.long)
+                xb, yb = xv[idx_v], yv[idx_v]
+                with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                    vloss = monitor_fn(model, (xb, yb, idx_v))
+                va_sum += float(vloss.item()) * int(xb.shape[0])
+        va = va_sum / max(1, n_va)
+        rec = {"epoch": epoch, "train_loss": tr_sum / max(1, n_tr), "val_loss": va}
+        history.append(rec)
+
+        if va < best - tc.min_delta:
+            best, best_epoch, bad = va, epoch, 0
+            torch.save(model.state_dict(), out_dir / "best.pt")
+        else:
+            bad += 1
+            if bad >= tc.patience:
+                stopped = True
+                break
+
+    _write_history(out_dir / "history.csv", history)
+    if best_epoch < 0:
+        raise RuntimeError("validation loss never improved; check the loss sign or the data")
+    model.load_state_dict(torch.load(out_dir / "best.pt", map_location=device, weights_only=True))
+    return TrainResult(best_epoch=best_epoch, best_val=best, epochs_run=len(history),
+                       history=history, stopped_early=stopped)
+
+
+def _predict_generator_npy(
+    model, x_arr: np.ndarray, out_path: Path, device: str,
+    batch_size: int = 256, lead_index: int = 0, amp: bool = True,
+) -> Path:
+    import torch
+
+    use_amp = bool(amp and str(device).startswith("cuda"))
+    model.eval()
+    model.to(device)
+    chunks = []
+    with torch.no_grad():
+        for start in range(0, len(x_arr), batch_size):
+            xb = torch.from_numpy(
+                np.ascontiguousarray(x_arr[start : start + batch_size, lead_index : lead_index + 1], dtype=np.float32)
+            ).to(device)
+            with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                pred = model(xb)
+            chunks.append(pred.float().cpu().numpy().astype(np.float16))
+    np.save(out_path, np.concatenate(chunks, axis=0))
+    return out_path
 
 
 def train_multitask_resnet(
@@ -391,7 +496,6 @@ def train_multitask_resnet(
     extra_meta: dict | None = None,
 ):
     """Train a 6-label 1D ResNet classifier (used for D_aux, aligned_resnet, and DA)."""
-    import torch
     import torch.nn.functional as F
 
     if is_done(out_dir, spec) and (out_dir / "best.pt").is_file():
@@ -399,14 +503,15 @@ def train_multitask_resnet(
 
     set_seed(seed)
     model = build_resnet_classifier(n_leads=x_train.shape[1], n_out=y_train.shape[1], width=width, blocks=blocks)
-    tr_loader = _torch_arrays_loader(x_train, y_train, batch_size, True, seed)
-    va_loader = _torch_arrays_loader(x_val, y_val, batch_size, False, seed)
 
     def loss_fn(m, batch):
         xb, yb, _ = batch
         return F.binary_cross_entropy_with_logits(m(xb), yb)
 
-    res = fit(model, loss_fn, tr_loader, va_loader, tc, out_dir)
+    res = fit_fast_arrays(
+        model, x_train, y_train, x_val, y_val, loss_fn, loss_fn,
+        tc, batch_size, seed, out_dir, amp=True,
+    )
     info = {"best_epoch": res.best_epoch, "best_val": res.best_val, **(extra_meta or {})}
     mark_done(out_dir, spec, info)
     return out_dir / "best.pt"
@@ -440,14 +545,15 @@ def train_multitask_patch_transformer(
         depth=int(cfg.get("models.evaluator.transformer.depth")),
         heads=int(cfg.get("models.evaluator.transformer.heads")),
     )
-    tr_loader = _torch_arrays_loader(x_train, y_train, batch_size, True, seed)
-    va_loader = _torch_arrays_loader(x_val, y_val, batch_size, False, seed)
 
     def loss_fn(m, batch):
         xb, yb, _ = batch
         return F.binary_cross_entropy_with_logits(m(xb), yb)
 
-    res = fit(model, loss_fn, tr_loader, va_loader, tc, out_dir)
+    res = fit_fast_arrays(
+        model, x_train, y_train, x_val, y_val, loss_fn, loss_fn,
+        tc, batch_size, seed, out_dir, amp=True,
+    )
     mark_done(out_dir, spec, {"best_epoch": res.best_epoch, "best_val": res.best_val})
     return out_dir / "best.pt"
 
@@ -488,9 +594,6 @@ def train_generator_stage2(
         for p in detector.parameters():
             p.requires_grad_(False)
 
-    tr_loader = _torch_arrays_loader(train.x, train.y6, batch_size, True, spec.seed)
-    va_loader = _torch_arrays_loader(val.x, val.y6, batch_size, False, spec.seed)
-    e9_loader = _torch_arrays_loader(eval9.x, eval9.y6, batch_size, False, spec.seed)
     huber_delta = float(cfg.get("objectives.huber_delta"))
     w_all = None if weights_tr is None else torch.from_numpy(np.asarray(weights_tr, dtype=np.float32)).to(tc.device)
 
@@ -513,10 +616,12 @@ def train_generator_stage2(
         target = xb[:, 1:, :]
         return total_loss(m(lead1), target, spec.objective, huber_delta=huber_delta)
 
-    res = fit(model, loss_fn, tr_loader, va_loader, tc, out_dir, monitor_fn=monitor_fn)
-    model.to(tc.device)
-    predict_to_npy(model, va_loader, out_dir / "pred_fold8.npy", lead_index=0)
-    predict_to_npy(model, e9_loader, out_dir / "pred_fold9.npy", lead_index=0)
+    res = fit_fast_arrays(
+        model, train.x, train.y6, val.x, val.y6, loss_fn, monitor_fn,
+        tc, batch_size, spec.seed, out_dir, amp=True,
+    )
+    _predict_generator_npy(model, val.x, out_dir / "pred_fold8.npy", tc.device, batch_size=max(256, batch_size))
+    _predict_generator_npy(model, eval9.x, out_dir / "pred_fold9.npy", tc.device, batch_size=max(256, batch_size))
     mark_done(out_dir, spec, {"best_epoch": res.best_epoch, "best_val": res.best_val,
                               "stopped_early": res.stopped_early})
     return out_dir
@@ -536,6 +641,14 @@ def score_waveform_classifier(model, x8: np.ndarray, device: str, batch_size: in
     return np.concatenate(probs, axis=0)
 
 
+def _founder_filter_worker(payload: tuple) -> np.ndarray:
+    sig12, fs_500, notch_hz, notch_q, bl, bh, bo, bk = payload
+    return founder_filter(
+        sig12, fs_500, notch_hz=notch_hz, notch_q=notch_q,
+        band_low=bl, band_high=bh, band_order=bo, baseline_s=bk,
+    ).astype(np.float32)
+
+
 def score_founder_on_100hz(
     x8_100hz: np.ndarray,
     ckpt_paths: Sequence[Path],
@@ -546,7 +659,6 @@ def score_founder_on_100hz(
 ) -> np.ndarray:
     """Upsample 8-lead 100 Hz waveforms -> 500 Hz 12-lead ECGFounder filtered input and average across seeds."""
     import torch
-    from scipy.signal import resample_poly
 
     n_samples_500 = int(cfg.get("founder.samples"))
     fs_500 = float(cfg.get("founder.fs_hz"))
@@ -566,11 +678,12 @@ def score_founder_on_100hz(
     elif x500_12.shape[-1] < n_samples_500:
         x500_12 = np.pad(x500_12, [(0, 0), (0, 0), (0, n_samples_500 - x500_12.shape[-1])])
 
-    filtered = np.stack([
-        founder_filter(x500_12[i], fs_500, notch_hz=notch_hz, notch_q=notch_q,
-                       band_low=bl, band_high=bh, band_order=bo, baseline_s=bk).astype(np.float32)
-        for i in range(len(x500_12))
-    ], axis=0)
+    tasks = [(x500_12[i], fs_500, notch_hz, notch_q, bl, bh, bo, bk) for i in range(len(x500_12))]
+    if len(tasks) >= 64:
+        with ProcessPoolExecutor(max_workers=2) as pool:
+            filtered = np.stack(list(pool.map(_founder_filter_worker, tasks, chunksize=32)), axis=0)
+    else:
+        filtered = np.stack([_founder_filter_worker(t) for t in tasks], axis=0)
     normed = zscore_founder_tensor(filtered, "all")
 
     Net1D = _load_net1d_class(founder_repo)
