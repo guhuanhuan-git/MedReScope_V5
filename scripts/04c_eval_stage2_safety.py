@@ -120,14 +120,14 @@ def _discover_founder_ckpts(cfg, explicit_dir: Path | None) -> List[Path]:
 
 
 def _load_mdd95(cfg, ruler_dir: Path | None) -> float:
-    for p in ([ruler_dir / "mdd_continuous.csv"] if ruler_dir else []) + [
-        cfg.path("paths.results") / "ruler_calibration" / "mdd_continuous.csv"
+    for p in ([ruler_dir / "fold8_500hz_mdd_summary.csv"] if ruler_dir else []) + [
+        cfg.path("paths.results") / "ruler_calibration" / "fold8_500hz_mdd_summary.csv"
     ]:
         if p.is_file():
             df = pd.read_csv(p)
-            row = df[df["metric"] == "st_abs_mean_mv"]
+            row = df[df["metric"] == "st_abs_mean_p95"]
             if not row.empty:
-                return float(row["p95"].iloc[0])
+                return float(row["value"].iloc[0])
     return float("nan")
 
 
@@ -614,7 +614,9 @@ def run_eval(args: argparse.Namespace) -> int:
         if u0 and u1 and len(u0) == len(u1):
             st_diffs = np.stack([cached_unit[b]["st_p1"] - cached_unit[a]["st_p1"] for a, b in zip(u0, u1)], axis=0)
             hb = hierarchical_bootstrap_ci(st_diffs, f9_b.patient_ids, n_boot=500)
-            wx = paired_wilcoxon(np.nanmean(st_diffs, axis=0), np.zeros(len(f9_b.x)))
+            finite_cols = np.any(np.isfinite(st_diffs), axis=0)
+            wx_vals = np.nanmean(st_diffs[:, finite_cols], axis=0) if np.any(finite_cols) else np.array([], dtype=float)
+            wx = paired_wilcoxon(wx_vals, np.zeros(len(wx_vals)))
             pok_diffs = np.stack([
                 cached_unit[b]["pok_ok"].astype(float) - cached_unit[a]["pok_ok"].astype(float)
                 for a, b in zip(u0, u1)

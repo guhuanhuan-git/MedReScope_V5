@@ -103,6 +103,8 @@ def hierarchical_bootstrap_ci(values_by_seed: np.ndarray, clusters,
     """Two-level bootstrap: resample seeds, then patients.
 
     ``values_by_seed`` has shape (n_seeds, n_rows) evaluated on the same rows.
+    Non-finite cells (e.g. failed delineation on a few patients) are excluded
+    per seed from both the sum numerator and cluster count denominator.
     """
     v = np.asarray(values_by_seed, dtype=float)
     if v.ndim != 2:
@@ -110,24 +112,35 @@ def hierarchical_bootstrap_ci(values_by_seed: np.ndarray, clusters,
     c = np.asarray(clusters)
     if c.shape[0] != v.shape[1]:
         raise ValueError("clusters must align with the row axis")
+    finite = np.isfinite(v)
+    if not np.any(finite):
+        return {"estimate": float("nan"), "lo": float("nan"), "hi": float("nan"),
+                "n_seeds": int(v.shape[0]), "n_rows": int(v.shape[1]), "n_clusters": 0}
     rng = rng if rng is not None else np.random.default_rng(0)
     uniq, inv = np.unique(c, return_inverse=True)
-    sums = np.vstack([np.bincount(inv, weights=row, minlength=uniq.size) for row in v])
-    ns = np.bincount(inv, minlength=uniq.size).astype(float)
+    sums = np.vstack([
+        np.bincount(inv, weights=np.where(finite[s], v[s], 0.0), minlength=uniq.size)
+        for s in range(v.shape[0])
+    ])
+    ns = np.vstack([
+        np.bincount(inv, weights=finite[s].astype(float), minlength=uniq.size)
+        for s in range(v.shape[0])
+    ])
     n_seeds = v.shape[0]
     boots = np.empty(n_boot)
     for b in range(n_boot):
         seed_idx = rng.integers(0, n_seeds, size=n_seeds)
         cl_idx = rng.integers(0, uniq.size, size=uniq.size)
         counts = np.bincount(cl_idx, minlength=uniq.size).astype(float)
-        denom = np.dot(ns, counts)
-        if denom <= 0:
-            boots[b] = np.nan
-            continue
-        boots[b] = float(np.sum(sums[np.ix_(seed_idx, np.arange(uniq.size))] @ counts) /
-                         (denom * n_seeds))
+        num = float(np.sum(sums[seed_idx] @ counts))
+        denom = float(np.sum(ns[seed_idx] @ counts))
+        boots[b] = num / denom if denom > 0 else np.nan
+    boots = boots[np.isfinite(boots)]
+    if boots.size == 0:
+        return {"estimate": float(np.nanmean(v)), "lo": float("nan"), "hi": float("nan"),
+                "n_seeds": int(n_seeds), "n_rows": int(v.shape[1]), "n_clusters": int(uniq.size)}
     lo, hi = np.percentile(boots, [100 * alpha / 2, 100 * (1 - alpha / 2)])
-    return {"estimate": float(np.mean(v)), "lo": float(lo), "hi": float(hi),
+    return {"estimate": float(np.nanmean(v)), "lo": float(lo), "hi": float(hi),
             "n_seeds": int(n_seeds), "n_rows": int(v.shape[1]), "n_clusters": int(uniq.size)}
 
 

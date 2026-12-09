@@ -87,6 +87,16 @@ def test_hierarchical_bootstrap_runs_and_brackets_estimate():
     assert ci["lo"] <= ci["estimate"] <= ci["hi"]
 
 
+def test_hierarchical_bootstrap_handles_nan_cells():
+    rng = np.random.default_rng(13)
+    vals = rng.normal(0.5, 0.2, size=(3, 80))
+    vals[0, 5] = np.nan
+    vals[2, 17] = np.nan
+    ci = hierarchical_bootstrap_ci(vals, np.arange(80), n_boot=300, rng=rng)
+    assert np.isfinite(ci["estimate"]) and np.isfinite(ci["lo"]) and np.isfinite(ci["hi"])
+    assert ci["lo"] <= ci["estimate"] <= ci["hi"]
+
+
 def test_de_long_auc_matches_sklearn():
     rng = np.random.default_rng(11)
     y = rng.integers(0, 2, 300)
