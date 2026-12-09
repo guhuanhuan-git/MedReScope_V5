@@ -10,7 +10,7 @@ import pytest
 
 from medrescope.config import Config
 from medrescope.io.cache_beats import extract_superclass_matrix
-from tests.synth import synth_leads
+from synth import synth_leads
 
 
 def _load_script(name: str):
