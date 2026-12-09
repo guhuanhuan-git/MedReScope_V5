@@ -97,6 +97,29 @@ def _max_constant_run(lead: np.ndarray) -> int:
     return best + (1 if best else 0)
 
 
+def _max_extreme_run(lead: np.ndarray, tol: float = 1e-9) -> int:
+    """Longest consecutive run of samples pinned at the lead's finite min or max."""
+    lead = np.asarray(lead, dtype=float)
+    finite = lead[np.isfinite(lead)]
+    if finite.size == 0:
+        return 0
+    mn = float(np.min(finite))
+    mx = float(np.max(finite))
+    if mx - mn <= tol:
+        return int(finite.size)
+    best = 0
+    for edge in (mn, mx):
+        cur = 0
+        for v in lead:
+            if np.isfinite(v) and abs(float(v) - edge) <= tol:
+                cur += 1
+                if cur > best:
+                    best = cur
+            else:
+                cur = 0
+    return best
+
+
 def qc_record(x: np.ndarray, fs: float, cfg, meta: Dict | None = None) -> Dict[str, object]:
     """Return per-record QC flags. ``x`` is (L, T) in mV."""
     x = np.asarray(x, dtype=float)
@@ -120,7 +143,7 @@ def qc_record(x: np.ndarray, fs: float, cfg, meta: Dict | None = None) -> Dict[s
         flags["reasons"].append("flat_lead")
 
     min_run = cfg.get("qc.clip_min_run")
-    clipped = [i for i in range(x.shape[0]) if _max_constant_run(x[i]) >= min_run]
+    clipped = [i for i in range(x.shape[0]) if _max_extreme_run(x[i]) >= min_run]
     flags["clipped_leads"] = clipped
     if clipped:
         flags["reasons"].append("clip")

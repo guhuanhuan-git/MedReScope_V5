@@ -97,3 +97,16 @@ def test_is_pacemaker_handles_ptbxl_values(value, expected, analytic_cfg):
     qc = qc_record(x, 100.0, analytic_cfg, meta={"pacemaker": value})
     assert ("pacemaker" in qc["reasons"]) is expected
     assert qc["passed"] is (not expected)
+
+
+def test_qc_does_not_flag_quantized_isoelectric_baseline_as_clip(analytic_cfg):
+    t = np.arange(5000) / 500.0
+    x = np.zeros((8, 5000), dtype=float)
+    for beat_t in np.arange(0.5, 9.5, 0.9):
+        x += 1.5 * np.exp(-0.5 * ((t - beat_t) / 0.012) ** 2)[None, :]
+        x -= 0.5 * np.exp(-0.5 * ((t - (beat_t + 0.02)) / 0.01) ** 2)[None, :]
+    # 120-sample flat 0.000 mV isoelectric baseline between beats
+    x[:, 1000:1120] = 0.0
+    qc = qc_record(x, 500.0, analytic_cfg)
+    assert "clip" not in qc["reasons"]
+    assert qc["passed"] is True

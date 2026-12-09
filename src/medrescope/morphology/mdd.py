@@ -20,16 +20,18 @@ Two sources of disagreement are separated:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import numpy as np
 
 from .features import (
+    MorphologyResult,
     _ms,
     build_median_beat,
     detect_rpeaks_with_meta,
     measure_median_beats,
 )
+from .interpretation import Interpretation, interpret
 
 
 @dataclass
@@ -44,17 +46,25 @@ class HalfSplitResult:
     qrs_dur_ms: float
 
 
+@dataclass
+class HalfSplitStatementsResult:
+    ok: bool
+    reason: str
+    n_beats: int
+    half_split: HalfSplitResult
+    interp_a: Interpretation | None = None
+    interp_b: Interpretation | None = None
+
+
 def _median_at(x: np.ndarray, peaks: np.ndarray, pre: int, post: int) -> np.ndarray:
     segs = [x[:, p - pre : p + post + 1] for p in peaks]
     return np.median(np.stack(segs, axis=0), axis=0)
 
 
-def half_split(x: np.ndarray, fs: float, lead_names: List[str], cfg,
-               seed: int = 0) -> HalfSplitResult:
-    """Measure one record twice, on two disjoint halves of its beats."""
+def _split_median_beats(
+    x: np.ndarray, fs: float, lead_names: List[str], cfg, seed: int = 0
+) -> Tuple[str, int, MorphologyResult | None]:
     x = np.asarray(x, dtype=float)
-    L = x.shape[0]
-    nan = np.full(L, np.nan)
     i_idx = list(lead_names).index("I")
 
     peaks, _ = detect_rpeaks_with_meta(x[i_idx], fs, cfg)
@@ -65,7 +75,7 @@ def half_split(x: np.ndarray, fs: float, lead_names: List[str], cfg,
                                    cfg.get("qc.min_valid_beats"))
     min_beats = int(cfg.get("qc.min_beats_for_half_split"))
     if used.size < 2 * min_beats:
-        return HalfSplitResult(False, "too_few_beats", int(used.size), nan, nan, nan, np.nan, np.nan)
+        return "too_few_beats", int(used.size), None
 
     order = np.random.default_rng(seed).permutation(used.size)
     half_a = np.sort(used[order[0::2]])
@@ -75,8 +85,13 @@ def half_split(x: np.ndarray, fs: float, lead_names: List[str], cfg,
 
     res = measure_median_beats(np.stack([med_a, med_b]), fs, lead_names, cfg)
     if not (res.delineation_ok[0] and res.delineation_ok[1]):
-        return HalfSplitResult(False, "delineation_failed", int(used.size), nan, nan, nan, np.nan, np.nan)
+        return "delineation_failed", int(used.size), None
+    return "", int(used.size), res
 
+
+def _half_result_from_morph(
+    n_beats: int, res: MorphologyResult, cfg
+) -> HalfSplitResult:
     st = np.abs(res.st60[0] - res.st60[1])
     pa, pb = res.t_polarity[0], res.t_polarity[1]
     comparable = (pa != 0) & (pb != 0)
@@ -88,13 +103,45 @@ def half_split(x: np.ndarray, fs: float, lead_names: List[str], cfg,
     return HalfSplitResult(
         ok=True,
         reason="",
-        n_beats=int(used.size),
+        n_beats=int(n_beats),
         st_abs_diff=st,
         t_discordant=tdisc,
         qrs_ratio=ratio,
         jitter_ms=float(abs(res.j_point_ms[0] - res.j_point_ms[1])),
         qrs_dur_ms=float(np.nanmean([res.qrs_duration_ms[0], res.qrs_duration_ms[1]])),
     )
+
+
+def half_split(x: np.ndarray, fs: float, lead_names: List[str], cfg,
+               seed: int = 0) -> HalfSplitResult:
+    """Measure one record twice, on two disjoint halves of its beats."""
+    x = np.asarray(x, dtype=float)
+    nan = np.full(x.shape[0], np.nan)
+    reason, n_beats, res = _split_median_beats(x, fs, lead_names, cfg, seed=seed)
+    if res is None:
+        return HalfSplitResult(False, reason, n_beats, nan, nan, nan, np.nan, np.nan)
+    return _half_result_from_morph(n_beats, res, cfg)
+
+
+def half_split_with_statements(
+    x: np.ndarray,
+    fs: float,
+    lead_names: List[str],
+    age,
+    sex,
+    cfg,
+    seed: int = 0,
+) -> HalfSplitStatementsResult:
+    """Run half-split reproducibility and 7-statement interpretation on both halves."""
+    x = np.asarray(x, dtype=float)
+    nan = np.full(x.shape[0], np.nan)
+    reason, n_beats, res = _split_median_beats(x, fs, lead_names, cfg, seed=seed)
+    if res is None:
+        hr = HalfSplitResult(False, reason, n_beats, nan, nan, nan, np.nan, np.nan)
+        return HalfSplitStatementsResult(False, reason, n_beats, hr, None, None)
+    hr = _half_result_from_morph(n_beats, res, cfg)
+    interps = interpret(res, age, sex, cfg)
+    return HalfSplitStatementsResult(True, "", n_beats, hr, interps[0], interps[1])
 
 
 def summarise(results: List[HalfSplitResult], quantiles=(0.5, 0.9, 0.95)) -> Dict[str, object]:
