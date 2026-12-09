@@ -135,6 +135,36 @@ the per-record disagreement is the measurement noise floor. An effect below the
 MDD is reported as "not distinguishable from measurement noise" regardless of its
 p-value (M6).
 
+## Clinical statements
+
+Read only by `morphology.interpretation.interpret`, only from a median beat at
+≥250 Hz (the configured rate is 500 Hz; watch recordings may be 250 Hz). Limb
+leads III, aVR, aVL and aVF are recomputed from I and II before measurement.
+
+A statement is true, false, or unmeasured. Unmeasured is not absence.
+
+* ST elevation: J-point elevation in two contiguous leads. 0.1 mV outside V2–V3.
+  In V2–V3: 0.25 mV for men under 40, 0.20 mV for men 40 or older, 0.15 mV for
+  women. Missing age or sex uses 0.25 mV, so a missing demographic cannot create
+  the call.
+* ST depression: J-point depression of at least 0.05 mV that is not upsloping
+  (`ST at J+60 − ST at J` ≤ 0), in two contiguous leads.
+* T-wave inversion: deeper than 0.1 mV in a lead with R/S > 1, two contiguous leads.
+* Pathological Q: in V2–V3, any Q of at least 20 ms or a QS complex; elsewhere, a
+  Q of at least 30 ms and at least 0.1 mV deep. Two contiguous leads.
+* Wide QRS: QRS duration at least 120 ms.
+* Left ventricular hypertrophy: Sokolow–Lyon, SV1 + max(RV5, RV6) ≥ 3.5 mV.
+* Poor R-wave progression: R in V3 ≤ 0.3 mV. This one is a research-operational
+  rule; the Universal Definition does not give it.
+
+Contiguous pairs are inferior (II–III, III–aVF, II–aVF), lateral (I–aVL, V5–V6)
+and anteroseptal (V1–V2, V2–V3, V3–V4). aVR is measured and never used as a
+territorial lead.
+
+`discordance` is the only comparison between a real statement and a generated
+one: fabricated (absent then present), masked (present then absent), concordant,
+or unassessable.
+
 ## Effect size language
 
 "Not clinically perceptible" requires the 95% CI to lie inside ±MDD and below the

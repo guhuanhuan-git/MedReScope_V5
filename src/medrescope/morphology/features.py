@@ -55,6 +55,10 @@ class MorphologyResult:
     delineation_ok: np.ndarray
     rpeak_methods: np.ndarray = field(default_factory=lambda: np.array([], dtype=object))
     median_beats: np.ndarray = field(default=None, repr=False)  # (n, L, W)
+    s_depth_mv: np.ndarray = None   # (n, L) mV, S depth below baseline (>=0)
+    q_dur_ms: np.ndarray = None     # (n, L) ms, initial Q; 0 if none
+    q_depth_mv: np.ndarray = None   # (n, L) mV, Q depth below baseline
+    qs: np.ndarray = None           # (n, L) bool, QS complex (no R)
 
     def subset(self, idx: np.ndarray) -> "MorphologyResult":
         idx = np.asarray(idx)
@@ -68,6 +72,10 @@ class MorphologyResult:
             t_polarity=self.t_polarity[idx],
             qrs_amp=self.qrs_amp[idx],
             r_amp=self.r_amp[idx],
+            s_depth_mv=None if self.s_depth_mv is None else self.s_depth_mv[idx],
+            q_dur_ms=None if self.q_dur_ms is None else self.q_dur_ms[idx],
+            q_depth_mv=None if self.q_depth_mv is None else self.q_depth_mv[idx],
+            qs=None if self.qs is None else self.qs[idx],
             baseline=self.baseline[idx],
             qrs_onset_ms=self.qrs_onset_ms[idx],
             j_point_ms=self.j_point_ms[idx],
@@ -111,6 +119,38 @@ def expand_derived_leads(x: np.ndarray, names: Sequence[str]) -> Tuple[np.ndarra
     if not extra:
         return x, names
     return np.concatenate([x, np.stack(extra, axis=1)], axis=1), names + extra_names
+
+
+STANDARD_12 = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
+
+
+def expand_standard_12(x: np.ndarray, names: Sequence[str]) -> Tuple[np.ndarray, List[str]]:
+    """Build the 12 standard leads from the 8 independent ones.
+
+    Limb leads are always recomputed from I and II (Einthoven / Goldberger),
+    so a stored III cannot disagree with the formula used for interpretation.
+    ``x`` is (n, L, T).
+    """
+    names = list(names)
+    if not {"I", "II", "V1", "V2", "V3", "V4", "V5", "V6"}.issubset(names):
+        raise ValueError(f"standard 12 leads need I, II and V1-V6; got {names}")
+    i, ii = names.index("I"), names.index("II")
+    lead_i, lead_ii = x[:, i, :], x[:, ii, :]
+    derived = {
+        "I": lead_i,
+        "II": lead_ii,
+        "III": lead_ii - lead_i,
+        "aVR": -(lead_i + lead_ii) / 2.0,
+        "aVL": lead_i - 0.5 * lead_ii,
+        "aVF": lead_ii - 0.5 * lead_i,
+    }
+    cols = []
+    for name in STANDARD_12:
+        if name in derived:
+            cols.append(derived[name])
+        else:
+            cols.append(x[:, names.index(name), :])
+    return np.stack(cols, axis=1), list(STANDARD_12)
 
 
 # --------------------------------------------------------------------------
@@ -390,6 +430,10 @@ def _empty_out(n: int, L: int) -> dict:
         t_polarity=np.zeros((n, L), dtype=int),
         qrs_amp=np.full((n, L), np.nan),
         r_amp=np.full((n, L), np.nan),
+        s_depth_mv=np.full((n, L), np.nan),
+        q_dur_ms=np.full((n, L), np.nan),
+        q_depth_mv=np.full((n, L), np.nan),
+        qs=np.zeros((n, L), dtype=bool),
         baseline=np.full((n, L), np.nan),
         qrs_onset_ms=np.full(n, np.nan),
         j_point_ms=np.full(n, np.nan),
@@ -408,6 +452,7 @@ def _measure_params(cfg, fs: float) -> dict:
         p40=_ms(fs, cfg.get("morphology.st.secondary_offset_ms")),
         flat=cfg.get("morphology.t_wave.flat_deadband_mv"),
         t_start=_ms(fs, cfg.get("morphology.t_wave.start_after_j_ms")),
+        q_deadband=cfg.get("interpretation.q_wave.qs_positive_deadband_mv"),
     )
 
 
@@ -457,9 +502,36 @@ def _fill_beat(out: dict, k: int, med: np.ndarray, med_ref: np.ndarray, r_pos: i
 
         seg = y[lm.qrs_onset : j + 1]
         if seg.size >= 2:
+            rel = seg - base
             out["qrs_amp"][k, li] = float(np.max(seg) - np.min(seg))
-            out["r_amp"][k, li] = float(max(0.0, np.max(seg) - base))
+            out["r_amp"][k, li] = float(max(0.0, np.max(rel)))
+            out["s_depth_mv"][k, li] = float(max(0.0, -np.min(rel)))
+            q_dur, q_depth, is_qs = _q_wave(rel, fs, p["q_deadband"])
+            out["q_dur_ms"][k, li] = q_dur
+            out["q_depth_mv"][k, li] = q_depth
+            out["qs"][k, li] = is_qs
     return True
+
+
+def _q_wave(rel: np.ndarray, fs: float, positive_deadband: float) -> Tuple[float, float, bool]:
+    """Initial Q duration and depth on one QRS, relative to the isoelectric line.
+
+    A QS complex (no R above ``positive_deadband``) is reported separately: its
+    duration is the whole QRS. A complex that starts positive has no Q.
+    """
+    if rel.size < 2 or not np.isfinite(rel).all():
+        return float("nan"), float("nan"), False
+    if float(np.max(rel)) < positive_deadband:
+        return (rel.size - 1) * 1000.0 / fs, float(-np.min(rel)), True
+    if rel[0] > 0:
+        return 0.0, 0.0, False
+    i = 0
+    while i < rel.size and rel[i] <= 0:
+        i += 1
+    if i == 0:
+        return 0.0, 0.0, False
+    q = rel[:i]
+    return i * 1000.0 / fs, float(-np.min(q)), False
 
 
 def measure_median_beats(

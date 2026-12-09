@@ -1,17 +1,12 @@
-"""Splits: patient-level dedup, 8a/8b stratification, and the unlock guard."""
+"""Splits: patient-level dedup and the 8a/8b stratification."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pandas as pd
-import pytest
 
 from medrescope.splits import (
     make_splits,
     patient_level,
-    require_unlocked,
     split_val_half,
 )
 
@@ -64,23 +59,3 @@ def test_singleton_stratum_goes_to_threshold_half():
     a, b = split_val_half(val, seed=1, fraction=0.5)
     assert 1 in set(b.patient_id), "singleton must not end up in the training half"
 
-
-def test_unlock_guard_blocks_before_freeze(tmp_path):
-    with pytest.raises(PermissionError):
-        require_unlocked(tmp_path, "fold10")
-
-
-def test_unlock_guard_requires_an_approver(tmp_path):
-    marker = tmp_path / "analysis_plan" / "FROZEN.json"
-    marker.parent.mkdir(parents=True)
-    marker.write_text(json.dumps({"commit": "abc", "approved_by": ""}), encoding="utf-8")
-    with pytest.raises(PermissionError):
-        require_unlocked(tmp_path, "fold10")
-
-
-def test_unlock_guard_returns_marker_after_freeze(tmp_path):
-    marker = tmp_path / "analysis_plan" / "FROZEN.json"
-    marker.parent.mkdir(parents=True)
-    payload = {"commit": "abc123", "approved_by": "PI", "date": "2026-12-08"}
-    marker.write_text(json.dumps(payload), encoding="utf-8")
-    assert require_unlocked(tmp_path, "fold10")["commit"] == "abc123"

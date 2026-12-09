@@ -1,8 +1,16 @@
-# MedReScope V5
+# MedReScope V5 — Certify or Measure
 
-Re-analysis pipeline for *"Diagnostic optimisation can compromise physiological
-fidelity in AI-generated electrocardiograms"*, rebuilt so that every number,
-figure and claim is produced by code from a frozen analysis plan.
+The paper under this tree is *Certify or measure: when smartwatch ECGs can rely
+on AI and when an additional lead must be recorded*. The earlier audit-centred
+rebuild (physiological fidelity under a diagnostic loss) is retained as the
+safety result, not the main claim. The execution spec is
+`MedReScope_V5_改造提示词.md` on the desktop (2026-12-07); it replaces the
+previous prompt.
+
+Held-out caches (PTB-XL Fold 10, the Chinese 30,152, SJLIFE) belong in
+`data/locked/`. Development scripts do not read that directory. The freeze is
+the git commit of the short analysis plan, written before the first test-set
+run. There is no code-level lock.
 
 V4 is **not** the starting point for results. V4 is the starting point for
 *hypotheses*: see `docs/AUDIT_V4_VERIFICATION.md` for the line-by-line audit that
@@ -16,18 +24,33 @@ the abstract).
 | A | data acquisition, checksums, provenance | **blocked** — needs the 500 Hz archives (see below); provenance and citation checks done |
 | B | unified preprocessing + QC | implemented (`preprocess/signal.py`), tested |
 | C | morphology ruler + validation | implemented; synthetic validation done; real-signal MDD ready to run (`scripts/03_validate_real.py`) |
-| D | splits + frozen analysis plan | splits implemented and the unlock guard is enforced in code; `analysis_plan/ANALYSIS_PLAN_V5.md` is a **DRAFT awaiting approval** |
+| D | splits + analysis plan | patient-level folds are implemented; the code lock is gone; `analysis_plan/ANALYSIS_PLAN_CERTIFY.md` is a **draft**, committed before the first test-set run |
 | E | generators + objectives + λ grid | implemented for `ridge`, `template`, `unet`, `resnet`; four reconstruction objectives; λ grid; unit resume |
 | F | evaluators (aligned vs independent) | aligned ResNet, patch Transformer and morphology-tree evaluators implemented; measured-lead comparison via `MeasuredLeadClassifier` |
 | G–I | thresholds, metrics, statistics | implemented and tested |
-| J | mechanism analysis with positive control | implemented (`mechanism/template.py`), with specificity and power tests |
-| K | one-shot unlock of Fold 10 + external | **blocked by design** on the frozen plan |
-| L | sensitivity analyses | not started |
-| M–P | figures, number registry, manuscript, package | registry implemented; the rest not started |
+| J | mechanism analysis | supplementary only; the primary safety result is the statement fabrication table |
+| K | locked cohorts | not read by development scripts; caches belong in `data/locked` |
+| L | sensitivity analyses | watch transfer and asynchronous leads are implemented; they run when recordings exist |
+| M–P | figures, number check, manuscript | figures and the decimal check read `results/summary` only; the manuscript is written after the numbers exist |
 
-Tests: `python -m pytest tests -q` → 94 passing.
+Tests: `python -m pytest tests -q`.
 
-## Verify the training wiring without any data
+## Scripts
+
+| script | when it does something |
+|---|---|
+| `02_validate_morphology.py` | synthetic ruler check, no archive |
+| `03_validate_real.py` | real-signal MDD; exits if PTB-XL is absent |
+| `04_train_units.py --smoke` | wiring check on synthetic waveforms |
+| `05_cache_beats.py` | 500 Hz median-beat cache; exits if the archive is absent; does not read `data/locked` |
+| `06_summarise.py` | `results/summary/diagnosis.csv` from `interim/predictions` |
+| `07_certify.py` | Fold 8 certificate thresholds from `interim/calibration_fold8.npz` |
+| `08_figures.py` | figures from `results/summary` only |
+| `09_check_numbers.py MANUSCRIPT.md` | every decimal in the manuscript must occur in a summary CSV |
+
+External input formats are in `docs/MODEL_CONTRACTS.md`. ECGFounder and BeatDiff
+are not reimplemented. A missing checkpoint or a missing BeatDiff clone is an
+error, not a guessed network.
 
 ```bash
 python scripts/04_train_units.py --smoke

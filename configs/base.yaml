@@ -19,7 +19,10 @@ paths:
 
 sampling:
   native_hz: 500
+  # Model input. Statements are NOT read at this rate: a 30 ms Q wave is 3 samples.
   analysis_hz: 100
+  # Clinical statements are read on the median beat at this rate (500, or 250 for watch ECGs).
+  statement_hz: 500
   duration_s: 10
   # 500 Hz is retained for the pre-registered sensitivity analysis (analysis_plan §7).
 
@@ -139,6 +142,52 @@ training:
     torch_deterministic: true
     dataloader_workers: 0
 
+certify:
+  # Primary risk levels. 0.05 is a sensitivity analysis: the conformal correction
+  # 1/(n+1) cannot reach 0.05 until the calibration set has at least 19 patients,
+  # and a rare statement needs many more before any certificate is issued.
+  alpha: 0.10
+  alpha_prime: 0.10
+  beta: 0.10
+  alpha_sensitivity: 0.05
+  # Present-side thresholds stay at or above 1/2; absent-side thresholds stay below.
+  # The two intervals do not meet, so a probability cannot be certified both ways.
+  t_hi_grid: [0.50, 0.60, 0.70, 0.80, 0.90, 0.95, 0.99]
+  t_lo_grid: [0.01, 0.05, 0.10, 0.20, 0.30, 0.40]
+  # High tau stops at lead I. The grid runs toward escalation.
+  tau_grid: [0.95, 0.80, 0.60, 0.40, 0.20, 0.05]
+  lead_order: ["I", "I+II", "I+II+V2"]
+  # Safety experiment (diagnostic-loss dose response), smaller than the old grid.
+  lambda_grid: [0.0, 0.03, 0.12, 0.5]
+  seeds: [11, 22, 33]
+  posterior_samples: 32
+  referral_statements: [st_elevation, st_depression, t_wave_inversion, pathological_q, wide_qrs, left_ventricular_hypertrophy]
+
+founder:
+  # PKUDigitalHealth/ECGFounder dataset.py + util.filter_bandpass.
+  fs_hz: 500
+  samples: 5000
+  notch_hz: 50
+  notch_q: 30
+  band_low_hz: 0.67
+  band_high_hz: 40
+  band_order: 4
+  baseline_kernel_s: 0.4
+  checkpoint: ${paths.data_root}/models/ecgfounder.pt
+
+beatdiff:
+  # NeurIPS 2024: 250 Hz, [R-192 ms, R+512 ms] = 176 samples, 9 leads.
+  fs_hz: 250
+  samples: 176
+  pre_ms: 192
+  post_ms: 512
+  repo: ${paths.data_root}/external/BeatDiff
+
+distill:
+  # SigLIP form. These are not claimed to be SelfMIS's unpublished constants.
+  logit_scale: 10.0
+  logit_bias: -10.0
+
 stats:
   n_bootstrap: 2000
   n_bootstrap_ci: [2.5, 97.5]
@@ -162,6 +211,43 @@ splits:
 
 labels:
   superclasses: [NORM, MI, STTC, CD, HYP]
+
+# Clinical statements. One definition, every cohort. Thresholds follow the Fourth
+# Universal Definition where it specifies one, and are research-operational where
+# it does not (poor R-wave progression). See docs/DEFINITIONS.md.
+interpretation:
+  min_fs_hz: 250
+  # PTB-XL encodes sex as 0 = male, 1 = female. Confirm against the CSV on first load.
+  sex_codes:
+    male: [0, "0", "male", "m", "M"]
+    female: [1, "1", "female", "f", "F"]
+  st_elevation:
+    other_mv: 0.10
+    v2v3_female_mv: 0.15
+    v2v3_male_ge40_mv: 0.20
+    v2v3_male_lt40_mv: 0.25
+    male_age_cut: 40
+    # Missing age or sex uses the highest V2-V3 threshold, so a missing demographic
+    # cannot create an ST-elevation call.
+    missing_demo_v2v3_mv: 0.25
+  st_depression:
+    min_mv: 0.05
+    # st60 - st_j above this is upsloping and does not count as horizontal/downsloping.
+    max_upslope_mv: 0.0
+  t_inversion:
+    min_depth_mv: 0.10
+  q_wave:
+    v2v3_min_ms: 20
+    other_min_ms: 30
+    other_min_depth_mv: 0.10
+    qs_positive_deadband_mv: 0.02
+  wide_qrs_ms: 120
+  sokolow_lyon_mv: 3.5
+  poor_r_v3_mv: 0.3
+  territories:
+    inferior: [[II, III], [III, aVF], [II, aVF]]
+    lateral: [[I, aVL], [V5, V6]]
+    anteroseptal: [[V1, V2], [V2, V3], [V3, V4]]
 
 models:
   generator:

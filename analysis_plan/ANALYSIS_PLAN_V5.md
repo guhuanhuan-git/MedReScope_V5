@@ -1,6 +1,15 @@
 # ANALYSIS PLAN — MedReScope V5
 
-**STATUS: DRAFT. NOT FROZEN.**
+**STATUS: SUPERSEDED as the study plan (2026-12-07).**
+
+The confirmatory questions are now H1 measurement gap, H2 false-statement rate
+versus λ, and H3 certification coverage on Fold 10. The short replacement plan
+is written at stage 4 of the Certify-or-Measure spec, after the Fold 9
+checkpoint, and committed before any test-set run. The decisions below that are
+still in force: epoch selection by Fold 8 reconstruction loss, and the λ
+fallback rule.
+
+**STATUS OF THIS FILE: draft of the previous plan. Not frozen.**
 
 This file must not be tagged `v5-plan-frozen` and no code may read Fold 10 or the
 Chinese lock until (a) every `OPEN` item below is resolved, (b) the MDD values are

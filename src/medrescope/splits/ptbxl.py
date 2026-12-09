@@ -1,25 +1,23 @@
-"""PTB-XL splits, patient-level, and the Fold 10 / China unlock guard.
+"""PTB-XL splits, patient-level.
 
 Folds are the official ``strat_fold`` values, unchanged. Within a fold the unit
 of analysis is the patient: the earliest ``ecg_id`` is kept. Fold 8 is split into
 two patient-stratified halves with a fixed seed, because the domain-adapted
-detector must train on 8a and freeze its threshold on 8b (fixes C5).
+detector must train on 8a and freeze its threshold on 8b.
 
-The unlock guard is the mechanical form of red line 3: code paths that would read
-Fold 10 or the Chinese lock call :func:`require_unlocked` first, and that function
-inspects a freeze marker written only after a human approves the analysis plan.
+Held-out cohorts (Fold 10, the Chinese lock, SJLIFE) stay out of development by
+convention: their caches live under ``data/locked/`` and development scripts do
+not read that directory. The analysis plan is committed before the first test-set
+run; that commit is the freeze. There is no code-level lock.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict
 
 import pandas as pd
-
-FROZEN_MARKER = "analysis_plan/FROZEN.json"
 
 
 @dataclass
@@ -106,36 +104,3 @@ def make_splits(meta: pd.DataFrame, cfg, rule: str = "earliest") -> PtbxlSplits:
                                   float(s["val_sub_split_fraction"]))
     return PtbxlSplits(train=train, val=val, val_a=val_a, val_b=val_b, dev=dev, test=test,
                        locked={"fold10": test})
-
-
-# --------------------------------------------------------------------------
-# unlock guard
-# --------------------------------------------------------------------------
-def frozen_marker(root: Path) -> Path:
-    return Path(root) / FROZEN_MARKER
-
-
-def read_freeze(root: Path) -> dict | None:
-    p = frozen_marker(root)
-    if not p.is_file():
-        return None
-    return json.loads(p.read_text(encoding="utf-8"))
-
-
-def require_unlocked(root: Path, target: str) -> dict:
-    """Raise unless the analysis plan has been frozen and approved.
-
-    Call before reading any label or computing any metric on ``target``. An
-    unlocked run logs the marker contents into its manifest, which is how the
-    report can prove that nothing was looked at twice.
-    """
-    marker = read_freeze(root)
-    if marker is None:
-        raise PermissionError(
-            f"'{target}' is locked. Freeze the analysis plan first: "
-            f"write {FROZEN_MARKER} with the approved commit hash "
-            "(see analysis_plan/ANALYSIS_PLAN_V5.md)."
-        )
-    if not marker.get("approved_by"):
-        raise PermissionError(f"{FROZEN_MARKER} has no approver recorded")
-    return marker
