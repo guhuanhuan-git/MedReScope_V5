@@ -193,11 +193,13 @@ def run_c1(args: argparse.Namespace) -> int:
         seeds = [11]
     else:
         d_tr, d_8, d_9 = _load_dev_100hz(cfg)
-        families = (
-            ["resnet1d", "patch_transformer", "founder1l", "founder12l_masked", "founder12l_perset"]
-            if args.family == "all"
-            else [args.family]
-        )
+        all_fams = ["resnet1d", "patch_transformer", "founder1l", "founder12l_masked", "founder12l_perset"]
+        fam_list = [args.family] if isinstance(args.family, str) else list(args.family)
+        families = []
+        for f in fam_list:
+            for item in (all_fams if f == "all" else [f]):
+                if item not in families:
+                    families.append(item)
         lead_sets = list(args.lead_sets)
         seeds = list(args.seeds)
 
@@ -319,8 +321,20 @@ def run_c1(args: argparse.Namespace) -> int:
         )
 
     seed_csv = out_dir / "c1_seed_metrics.csv"
-    pd.DataFrame(all_seed_rows).to_csv(seed_csv, index=False)
+    new_df = pd.DataFrame(all_seed_rows)
+    if seed_csv.is_file() and not new_df.empty:
+        old_df = pd.read_csv(seed_csv, dtype={"seed": str})
+        new_df["seed"] = new_df["seed"].astype(str)
+        merged_df = pd.concat([old_df, new_df], ignore_index=True)
+        merged_df = merged_df.drop_duplicates(subset=["cohort", "method", "task", "seed"], keep="last")
+        merged_df.to_csv(seed_csv, index=False)
+    else:
+        new_df.to_csv(seed_csv, index=False)
     select_best_single_and_write_aliases(pred_dir, out_dir=out_dir)
+
+    if not args.smoke and (pred_dir == cfg.path("paths.interim") / "predictions"):
+        mod06 = _load_06_summarise()
+        mod06.main()
 
     if args.copy_to is not None:
         atomic_copy(seed_csv, args.copy_to / "c1_seed_metrics.csv")
@@ -329,10 +343,11 @@ def run_c1(args: argparse.Namespace) -> int:
         pred_drive = args.copy_to / "predictions"
         for p in sorted(pred_dir.glob("*.npz")):
             atomic_copy(p, pred_drive / p.name)
-
-    if not args.smoke and (pred_dir == cfg.path("paths.interim") / "predictions"):
-        mod06 = _load_06_summarise()
-        mod06.main()
+        summary_src = ROOT / "results" / "summary"
+        for sname in ("diagnosis.csv", "gap.csv"):
+            sp = summary_src / sname
+            if sp.is_file():
+                atomic_copy(sp, args.copy_to / "summary" / sname)
 
     return 0
 
@@ -341,8 +356,9 @@ def parse_args(argv: List[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Train Stage 1 C1 backbones across lead sets (Folds 1-7/8/9)")
     ap.add_argument(
         "--family",
+        nargs="+",
         choices=["resnet1d", "patch_transformer", "founder1l", "founder12l_masked", "founder12l_perset", "all"],
-        default="all",
+        default=["all"],
     )
     ap.add_argument("--lead-sets", nargs="+", default=["I", "I+II", "I+V2", "I+II+V2", "all"])
     ap.add_argument("--seeds", nargs="+", type=int, default=[11, 22, 33])
