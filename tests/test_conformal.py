@@ -16,6 +16,7 @@ from medrescope.stats.conformal import (
     calibrate_tau,
     certificate_report,
     crc_select,
+    prepare_triage_inputs,
     stop_stage,
     uncertainty_score,
 )
@@ -108,6 +109,25 @@ def test_uncertainty_score_is_the_worse_of_the_two_doubts():
     score = uncertainty_score(np.array([0.1, 0.8]), np.array([0.5, 0.95]))
     assert score[0] == pytest.approx(1.0)   # gray zone dominates a small abstain fraction
     assert score[1] == pytest.approx(0.8)   # abstention dominates a confident probability
+
+
+def test_prepare_triage_inputs_enforces_stop_on_alarm_monotonicity():
+    # Raw alarm flips True -> False -> False across stages for patient 0, which
+    # would break monotonicity unless stop-on-alarm is enforced.
+    abstain = np.full((30, 3), 0.8)
+    prob = np.full((30, 3), 0.5)
+    alarm = np.zeros((30, 3), dtype=bool)
+    alarm[:, 0] = True
+    alarm[:, 1] = False
+    alarm[:, 2] = False
+    y = np.ones(30, dtype=bool)
+    scores, alarm_cum = prepare_triage_inputs(abstain, prob, alarm)
+    assert np.all(scores[:, 0] == 0.0)
+    assert np.all(alarm_cum)
+    sel = calibrate_tau(scores, alarm_cum, y, beta=0.10, tau_grid=[0.95, 0.50, 0.05])
+    assert sel["controlled"] is True
+    assert sel["tau"] == 0.95
+    assert np.all(stop_stage(scores, sel["tau"]) == 0)
 
 
 def test_gap_is_undefined_when_the_full_lead_is_not_better():

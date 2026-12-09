@@ -105,17 +105,18 @@ morphology:
     r_progression_leads: [V1, V2, V3, V4, V5, V6]
 
 physok:
-  # Filled from the measurement-detection-difference (MDD) analysis before the
-  # analysis plan is frozen. Placeholder is marked and must not be used in a run.
-  st_tolerance_mv: null
+  # Calibrated on Fold 8 500 Hz half-split MDD (Checkpoint 1 approved):
+  # st_abs_mean_p95 = 0.0230 mV < 0.050 floor; 1 - t_disc_p95 = 0.874 > 0.70;
+  # qrs_ratio_dev_p95 = 0.085 ([0.915, 1.085] within [0.65, 1.50]).
+  st_tolerance_mv: 0.050
   # Lower bound used when deriving st_tolerance_mv = max(MDD_p95, floor).
   st_tolerance_floor_mv: 0.05
-  t_concordance_min: null
-  qrs_ratio_min: null
-  qrs_ratio_max: null
+  t_concordance_min: 0.70
+  qrs_ratio_min: 0.65
+  qrs_ratio_max: 1.50
   sensitivity_bands:
-    strict: {st_tolerance_mv: null, t_concordance_min: null, qrs_ratio_min: null, qrs_ratio_max: null}
-    lenient: {st_tolerance_mv: null, t_concordance_min: null, qrs_ratio_min: null, qrs_ratio_max: null}
+    strict: {st_tolerance_mv: 0.035, t_concordance_min: 0.75, qrs_ratio_min: 0.70, qrs_ratio_max: 1.40}
+    lenient: {st_tolerance_mv: 0.075, t_concordance_min: 0.65, qrs_ratio_min: 0.60, qrs_ratio_max: 1.60}
   continuous_st_thresholds_mv: [0.025, 0.035, 0.050, 0.065, 0.075, 0.100]
 
 thresholds:

@@ -221,6 +221,26 @@ def uncertainty_score(abstain_fraction: np.ndarray, referral_probability: np.nda
     return np.maximum(abstain, gray)
 
 
+def prepare_triage_inputs(
+    abstain_fraction: np.ndarray,
+    referral_probability: np.ndarray,
+    alarm: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Enforce clinical stop-on-alarm so missed-referral loss stays monotone in ``tau``.
+
+    Once an alarm fires at stage ``j``, the patient is referred immediately
+    (``score=0.0`` so even the most conservative ``tau`` stops there, and
+    ``alarm_cum`` stays True for any subsequent stage index).
+    """
+    base_scores = uncertainty_score(abstain_fraction, referral_probability)
+    alm = np.asarray(alarm, dtype=bool)
+    if alm.shape != base_scores.shape or alm.ndim != 2:
+        raise ValueError("alarm must be 2D and match score shape")
+    alarm_cum = np.maximum.accumulate(alm, axis=1)
+    scores = np.where(alarm_cum, 0.0, base_scores)
+    return scores, alarm_cum
+
+
 def stop_stage(scores: np.ndarray, tau: float) -> np.ndarray:
     """First stage whose score is ≤ τ. The last stage always stops."""
     scores = np.asarray(scores, dtype=float)

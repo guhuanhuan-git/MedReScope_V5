@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from helpers import make_cfg
 from medrescope.metrics.physiology import (
     four_state,
     four_state_table,
@@ -76,10 +77,11 @@ def test_physok_requires_all_components(analytic_cfg):
 
 
 def test_physok_fails_loudly_when_thresholds_unset(base_cfg):
+    unset_cfg = make_cfg(base_cfg, **{"physok.st_tolerance_mv": None})
     real = fake((1, 7), st60=np.zeros((1, 7)), t_pol=np.ones((1, 7), dtype=int),
                 qrs=np.ones((1, 7)))
     with pytest.raises(ValueError, match="PhysOK band"):
-        physok(real, real, base_cfg)
+        physok(real, real, unset_cfg)
 
 
 def test_four_state_labels():

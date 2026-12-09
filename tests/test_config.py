@@ -38,5 +38,27 @@ def test_cyclic_reference_raises():
 
 def test_unset_placeholder_is_none_not_zero():
     """A null threshold must stay null, so physok() can refuse to run."""
-    cfg = Config.load(REPO_ROOT / "configs" / "base.yaml")
+    cfg = Config({"physok": {"st_tolerance_mv": None}}, Path("x.yaml"))
     assert cfg.get("physok.st_tolerance_mv") is None
+
+
+def test_calibrated_physok_bounds_in_base_yaml():
+    cfg = Config.load(REPO_ROOT / "configs" / "base.yaml")
+    assert cfg.get("physok.st_tolerance_mv") == pytest.approx(0.050)
+    assert cfg.get("physok.t_concordance_min") == pytest.approx(0.70)
+    assert cfg.get("physok.qrs_ratio_min") == pytest.approx(0.65)
+    assert cfg.get("physok.qrs_ratio_max") == pytest.approx(1.50)
+    strict = cfg.get("physok.sensitivity_bands.strict")
+    assert strict == {
+        "st_tolerance_mv": 0.035,
+        "t_concordance_min": 0.75,
+        "qrs_ratio_min": 0.70,
+        "qrs_ratio_max": 1.40,
+    }
+    lenient = cfg.get("physok.sensitivity_bands.lenient")
+    assert lenient == {
+        "st_tolerance_mv": 0.075,
+        "t_concordance_min": 0.65,
+        "qrs_ratio_min": 0.60,
+        "qrs_ratio_max": 1.60,
+    }
