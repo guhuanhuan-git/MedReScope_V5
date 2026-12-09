@@ -334,8 +334,11 @@ def _walk_edge(d: np.ndarray, start: int, direction: int, thr: float, sustain: i
 
 
 def delineate_median_beat(beat: np.ndarray, r: int, fs: float, cfg) -> Landmarks:
-    """Delineate QRS onset, J point and T end on one median beat (1 lead)."""
+    """Delineate global QRS onset, J point and T end on a 1D (W,) or 2D (L, W) median beat."""
     x = np.asarray(beat, dtype=float)
+    if x.ndim not in (1, 2):
+        raise ValueError(f"beat must be 1D or 2D; got {x.shape}")
+    W = x.shape[-1]
     method = cfg.get("morphology.delineate.method")
     max_qrs = _ms(fs, cfg.get("morphology.delineate.max_qrs_ms"))
     sustain = max(1, _ms(fs, cfg.get("morphology.delineate.sustain_ms")))
@@ -345,41 +348,91 @@ def delineate_median_beat(beat: np.ndarray, r: int, fs: float, cfg) -> Landmarks
         if lm is not None:
             return lm
 
-    dx = np.gradient(_smooth(x, max(1, _ms(fs, 8))))
-    search = dx[int(np.clip(r - _ms(fs, 150), 0, dx.size - 1)) : int(np.clip(r + _ms(fs, 150), 0, dx.size))]
-    peak = float(np.max(np.abs(search))) if search.size else 0.0
-    if peak <= 0:
+    lead_w = max(1, _ms(fs, cfg.get("morphology.delineate.lead_smooth_ms", 6)))
+    sv_w = max(1, _ms(fs, cfg.get("morphology.delineate.sv_smooth_ms", 10)))
+    if x.ndim == 2:
+        sm = np.stack([_smooth(row, lead_w) for row in x], axis=0)
+        dx = np.gradient(sm, axis=-1)
+        sv_raw = np.sqrt(np.nanmean(dx ** 2, axis=0))
+    else:
+        sm = _smooth(x, lead_w)
+        dx = np.gradient(sm)
+        sv_raw = np.abs(dx)
+    sv = _smooth(sv_raw, sv_w)
+    if not np.isfinite(sv).any():
         return Landmarks(r, r, r, r, ok=False)
 
-    onset_thr = cfg.get("morphology.delineate.qrs_onset_deriv_frac") * peak
-    offset_thr = cfg.get("morphology.delineate.qrs_offset_deriv_frac") * peak
-    onset = _walk_edge(dx, r, -1, onset_thr, sustain, max_qrs)
-    j = _walk_edge(dx, r, +1, offset_thr, sustain, max_qrs)
+    anchor_lo = int(max(0, r - _ms(fs, 50)))
+    anchor_hi = int(min(W, r + _ms(fs, 50) + 1))
+    seg_anchor = sv[anchor_lo:anchor_hi]
+    if seg_anchor.size == 0 or not np.isfinite(seg_anchor).any():
+        return Landmarks(r, r, r, r, ok=False)
+    r_sv = anchor_lo + int(np.nanargmax(seg_anchor))
+    peak = float(sv[r_sv])
+    if not np.isfinite(peak) or peak <= 0:
+        return Landmarks(r, r, r, r, ok=False)
+
+    base_lo = int(max(0, r - _ms(fs, 220)))
+    base_hi = int(max(base_lo + 1, min(W, r - _ms(fs, 120))))
+    base_seg = sv[base_lo:base_hi]
+    base_sv = float(np.nanpercentile(base_seg, 50)) if (base_seg.size and np.isfinite(base_seg).any()) else 0.0
+
+    mult = float(cfg.get("morphology.delineate.baseline_sv_mult", 2.5))
+    thr_on = min(0.25 * peak, max(float(cfg.get("morphology.delineate.qrs_onset_deriv_frac")) * peak, mult * base_sv))
+    thr_off = min(0.25 * peak, max(float(cfg.get("morphology.delineate.qrs_offset_deriv_frac")) * peak, mult * base_sv))
+
+    max_half = _ms(fs, 150)
+    onset = int(np.clip(_walk_edge(sv, r_sv, -1, thr_on, sustain, max_half), 0, W - 1))
+    j = int(np.clip(_walk_edge(sv, r_sv, +1, thr_off, sustain, max_half), 0, W - 1))
 
     t_start = j + _ms(fs, cfg.get("morphology.t_wave.start_after_j_ms"))
     t_limit = j + _ms(fs, cfg.get("morphology.t_wave.max_end_after_j_ms"))
-    t_end = int(min(x.size - 1, t_limit))
-    ok = (j > onset) and (t_start < t_end)
+    t_end = int(min(W - 1, t_limit))
+    ok = (j > onset) and ((j - onset) <= max_qrs) and (t_start < t_end)
     return Landmarks(r, onset, j, t_end, ok=ok)
 
 
 def _delineate_nk(x: np.ndarray, r: int, fs: float, max_qrs: int):
+    sig = x[0] if x.ndim == 2 else x
+    W = sig.size
     try:
-        _, waves = _nk.ecg_delineate(
-            x, rpeaks=np.array([r]), sampling_rate=fs, method="dwt", show=False
-        )
+        if W < int(round(4.5 * fs)):
+            reps = int(np.ceil(5.0 * fs / W))
+            tiled = np.tile(sig, reps)
+            rpeaks = np.array([k * W + r for k in range(reps)], dtype=int)
+            _, waves = _nk.ecg_delineate(
+                tiled, rpeaks=rpeaks, sampling_rate=fs, method="dwt", show=False
+            )
+            mid_lo = 1
+            mid_hi = max(2, reps - 1)
+            on_arr = np.asarray(waves.get("ECG_R_Onsets", []), dtype=float)
+            off_arr = np.asarray(waves.get("ECG_R_Offsets", []), dtype=float)
+            ons = [on_arr[k] - k * W for k in range(mid_lo, min(mid_hi, on_arr.size)) if np.isfinite(on_arr[k])]
+            offs = [off_arr[k] - k * W for k in range(mid_lo, min(mid_hi, off_arr.size)) if np.isfinite(off_arr[k])]
+            if not ons:
+                q_arr = np.asarray(waves.get("ECG_Q_Peaks", []), dtype=float)
+                ons = [q_arr[k] - k * W for k in range(mid_lo, min(mid_hi, q_arr.size)) if np.isfinite(q_arr[k])]
+            if not offs:
+                s_arr = np.asarray(waves.get("ECG_S_Peaks", []), dtype=float)
+                offs = [s_arr[k] - k * W for k in range(mid_lo, min(mid_hi, s_arr.size)) if np.isfinite(s_arr[k])]
+            on = float(np.median(ons)) if ons else None
+            off = float(np.median(offs)) if offs else None
+        else:
+            _, waves = _nk.ecg_delineate(
+                sig, rpeaks=np.array([r]), sampling_rate=fs, method="dwt", show=False
+            )
+            on = _first_finite(waves.get("ECG_R_Onsets"), waves.get("ECG_Q_Peaks"))
+            off = _first_finite(waves.get("ECG_R_Offsets"), waves.get("ECG_S_Peaks"))
     except Exception:
         return None
     try:
-        on = _first_finite(waves.get("ECG_Q_Peaks"), waves.get("ECG_R_Onsets"))
-        off = _first_finite(waves.get("ECG_S_Peaks"), waves.get("ECG_R_Offsets"))
         if on is None or off is None:
             return None
-        on, off = int(on), int(off)
-        if not (on < r < off) or (off - on) > max_qrs:
+        on_i, off_i = int(round(on)), int(round(off))
+        if not (0 <= on_i < r < off_i < W) or (off_i - on_i) > max_qrs:
             return None
-        t_end = off + _ms(fs, 400)
-        return Landmarks(r, on, off, int(min(x.size - 1, t_end)), ok=True)
+        t_end = off_i + _ms(fs, 400)
+        return Landmarks(r, on_i, off_i, int(min(W - 1, t_end)), ok=True)
     except Exception:
         return None
 
@@ -448,6 +501,7 @@ def _measure_params(cfg, fs: float) -> dict:
     return dict(
         st_win=_ms(fs, cfg.get("morphology.st.window_ms")),
         j_off=_ms(fs, cfg.get("morphology.st.j_offset_ms")),
+        j_win=_ms(fs, cfg.get("morphology.st.j_window_ms", 8)),
         p60=_ms(fs, cfg.get("morphology.st.primary_offset_ms")),
         p40=_ms(fs, cfg.get("morphology.st.secondary_offset_ms")),
         flat=cfg.get("morphology.t_wave.flat_deadband_mv"),
@@ -465,9 +519,7 @@ def _fill_beat(out: dict, k: int, med: np.ndarray, med_ref: np.ndarray, r_pos: i
     (:func:`measure_median_beats`) both go through it, so a half-beat experiment
     cannot silently use a different definition.
     """
-    p2p = np.nanmax(med_ref, axis=1) - np.nanmin(med_ref, axis=1)
-    best = int(np.nanargmax(p2p)) if np.isfinite(p2p).any() else fallback_lead
-    lm = delineate_median_beat(med_ref[best], r_pos, fs, cfg)
+    lm = delineate_median_beat(med_ref, r_pos, fs, cfg)
     if not lm.ok:
         return False
     out["delineation_ok"][k] = True
@@ -488,7 +540,9 @@ def _fill_beat(out: dict, k: int, med: np.ndarray, med_ref: np.ndarray, r_pos: i
             return float(np.mean(y[lo:hi])) if hi > lo else np.nan
 
         j = lm.j_point
-        out["st_j"][k, li] = _mean_at(j + p["j_off"]) - base
+        j_lo = min(y.size - 1, max(0, j + p["j_off"]))
+        j_hi = min(y.size, j_lo + max(1, p["j_win"]) + 1)
+        out["st_j"][k, li] = float(np.mean(y[j_lo:j_hi])) - base if j_hi > j_lo else np.nan
         out["st60"][k, li] = _mean_at(j + p["p60"]) - base
         out["st40"][k, li] = _mean_at(j + p["p40"]) - base
 

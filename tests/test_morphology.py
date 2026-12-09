@@ -114,3 +114,25 @@ def test_derived_leads():
     assert names == ["I", "II", "III", "aVF"]
     assert np.allclose(out[0, 2], np.array([1, 2, 3, 4, 5]))
     assert np.allclose(out[0, 3], np.array([1.5, 3, 4.5, 6, 7.5]))
+
+
+def test_multilead_delineation_captures_wide_precordial_qrs_and_clean_st_j(base_cfg):
+    fs = 500.0
+    leads12 = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
+    W = 401
+    r = 150
+    t_ms = (np.arange(W) - r) * 1000.0 / fs
+    beat = np.zeros((12, W), dtype=float)
+    # Narrow QRS in Lead I (sigma=8 ms), wide slurred 140 ms QRS in V1-V4 (late S/R' to +75 ms)
+    beat[0] = 1.0 * np.exp(-0.5 * (t_ms / 8.0) ** 2)
+    for li in range(6, 10):  # V1-V4
+        beat[li] = (
+            1.4 * np.exp(-0.5 * ((t_ms + 30.0) / 14.0) ** 2)
+            - 1.1 * np.exp(-0.5 * ((t_ms - 35.0) / 16.0) ** 2)
+        )
+    from medrescope.morphology.features import measure_median_beats
+
+    res = measure_median_beats(beat[None, ...], fs, leads12, base_cfg)
+    assert res.delineation_ok[0]
+    assert res.qrs_duration_ms[0] >= 120.0, f"expected wide global QRS >=120ms, got {res.qrs_duration_ms[0]}"
+    assert np.all(np.abs(res.st_j[0, 6:10]) < 0.02), f"st_j leaked terminal QRS: {res.st_j[0, 6:10]}"
