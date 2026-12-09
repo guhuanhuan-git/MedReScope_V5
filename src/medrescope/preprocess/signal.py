@@ -69,6 +69,22 @@ def preprocess_record(x_raw: np.ndarray, fs_in: float, cfg) -> np.ndarray:
 # --------------------------------------------------------------------------
 # quality control
 # --------------------------------------------------------------------------
+def is_pacemaker(value: object) -> bool:
+    """Safely interpret PTB-XL / metadata pacemaker indicators (never bool(nan))."""
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float, np.number)):
+        if np.isnan(value):
+            return False
+        return bool(value)
+    if isinstance(value, str):
+        s = value.strip().lower()
+        return s not in {"", "nan", "none", "null", "false", "0", "no", "nein"}
+    return bool(value)
+
+
 def _max_constant_run(lead: np.ndarray) -> int:
     d = np.diff(lead)
     best = cur = 0
@@ -112,7 +128,7 @@ def qc_record(x: np.ndarray, fs: float, cfg, meta: Dict | None = None) -> Dict[s
     if np.isfinite(flags["max_abs_mv"]) and flags["max_abs_mv"] > cfg.get("qc.max_abs_mv"):
         flags["reasons"].append("extreme_amplitude")
 
-    pacemaker = bool(meta.get("pacemaker", False))
+    pacemaker = is_pacemaker(meta.get("pacemaker", False))
     if pacemaker and cfg.get("qc.exclude_pacemaker"):
         flags["reasons"].append("pacemaker")
 

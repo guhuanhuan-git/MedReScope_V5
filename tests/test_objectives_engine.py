@@ -110,3 +110,55 @@ def test_unit_name_is_filesystem_safe():
                     detector_seed=42)
     assert "/" not in spec.name and "." not in spec.name
     assert spec.name.endswith("lam0p12_seed22_det42")
+
+
+def test_auxiliary_detector_passes_gradients_to_generator_only(analytic_cfg):
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "04_train_units.py"
+    spec = importlib.util.spec_from_file_location("train_units_mod", script)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    set_seed(0)
+    x = torch.randn(2, 8, 128)
+    y = torch.tensor([1.0, 0.0])
+    batch = {"x": x, "y": y, "idx": torch.tensor([0, 1])}
+
+    class TinyGen(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv1d(1, 7, kernel_size=3, padding=1)
+
+        def forward(self, z):
+            return self.conv(z)
+
+    class TinyDet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv1d(8, 1, kernel_size=3, padding=1)
+
+        def forward(self, z):
+            return self.conv(z).mean(dim=-1)
+
+    det = TinyDet().eval()
+    for p in det.parameters():
+        p.requires_grad_(False)
+
+    gen0 = TinyGen()
+    gen1 = TinyGen()
+    gen1.load_state_dict(gen0.state_dict())
+
+    out_idx = np.arange(1, 8, dtype=int)
+    loss0 = mod.generator_loss_fn("l1", 0.0, det, 0, out_idx, analytic_cfg)(gen0, batch)
+    loss0.backward()
+    loss1 = mod.generator_loss_fn("l1", 0.5, det, 0, out_idx, analytic_cfg)(gen1, batch)
+    loss1.backward()
+
+    g0 = gen0.conv.weight.grad
+    g1 = gen1.conv.weight.grad
+    assert g0 is not None and g1 is not None
+    assert not torch.allclose(g0, g1), "aux term did not propagate gradients to generator"
+    assert all(p.grad is None for p in det.parameters())

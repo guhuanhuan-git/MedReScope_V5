@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from medrescope.preprocess.signal import (
+    is_pacemaker,
     preprocess_record,
     qc_record,
     resample_to,
@@ -75,3 +76,24 @@ def test_preprocess_rejects_nan_instead_of_imputing(analytic_cfg):
     x[0, 0] = np.nan
     with pytest.raises(ValueError, match="never impute"):
         preprocess_record(x, 500.0, analytic_cfg)
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (float("nan"), False),
+        (None, False),
+        ("", False),
+        ("nan", False),
+        ("ja, pacemaker", True),
+        ("ja, nan", True),
+        (True, True),
+        (False, False),
+    ],
+)
+def test_is_pacemaker_handles_ptbxl_values(value, expected, analytic_cfg):
+    assert is_pacemaker(value) is expected
+    x = np.random.default_rng(4).normal(0, 0.5, (8, 1000))
+    qc = qc_record(x, 100.0, analytic_cfg, meta={"pacemaker": value})
+    assert ("pacemaker" in qc["reasons"]) is expected
+    assert qc["passed"] is (not expected)

@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from medrescope.config import Config  # noqa: E402
 from medrescope.io.readers import read_wfdb_mv  # noqa: E402
 from medrescope.morphology.mdd import half_split, summarise  # noqa: E402
-from medrescope.preprocess.signal import preprocess_record, qc_record  # noqa: E402
+from medrescope.preprocess.signal import is_pacemaker, preprocess_record, qc_record  # noqa: E402
 from medrescope.run import RunContext  # noqa: E402
 
 
@@ -96,7 +96,7 @@ def main() -> int:
         idx = [names.index(l) for l in leads]
         x = sig[idx]
 
-        qc = qc_record(x, fs, cfg, meta={"pacemaker": bool(getattr(rec, "pacemaker", False))})
+        qc = qc_record(x, fs, cfg, meta={"pacemaker": is_pacemaker(getattr(rec, "pacemaker", None))})
         if not qc["passed"]:
             reason = "qc:" + ",".join(qc["reasons"])
             rows.append({"ecg_id": rec.ecg_id, "ok": False, "reason": reason})
@@ -132,13 +132,6 @@ def main() -> int:
     out_csv = ctx.path / "half_split.csv"
     df.to_csv(out_csv, index=False)
     ctx.add_output(out_csv)
-
-    results = []
-    for r in rows:
-        if "st_abs_mean_mv" not in r:
-            continue
-        L = len(leads)
-        results.append(_to_result(r, L))
 
     summary = summarise(results)
     sdf = pd.DataFrame([{"metric": k, "value": v} for k, v in summary.items()

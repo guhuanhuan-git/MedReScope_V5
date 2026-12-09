@@ -127,8 +127,7 @@ def generator_loss_fn(kind: str, lam: float, detector, i_in: int, out_idx: np.nd
         weights = None if weights_all is None else weights_all[batch["idx"]]
         if lam and detector is not None:
             aux_in = torch.cat([lead1, pred], dim=1)
-            with torch.no_grad():
-                logits = detector(aux_in)
+            logits = detector(aux_in)
             return total_loss(pred, target, kind, aux_logits=logits, y=batch["y"], lam=lam)
         return total_loss(pred, target, kind, weights=weights,
                           huber_delta=float(cfg.get("objectives.huber_delta")))
